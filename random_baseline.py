@@ -1,20 +1,22 @@
 """Losowy punkt odniesienia z identycznymi ograniczeniami."""
 import random
 import time
-from fitness import evaluate, repair, solution_summary
+from decimal import Decimal
+from fitness import DEFAULT_BUDGET, DEFAULT_MAX_PRODUCTS, budget_amount, evaluate, repair, solution_summary
 
 
-def run_random(products, evaluations: int = 100 * 100, seed: int | None = 42) -> dict:
-    if not isinstance(evaluations, int) or evaluations < 1:
+def run_random(products, evaluations: int = 100 * 100, seed: int | None = 42, *,
+               budget: float | Decimal = DEFAULT_BUDGET, max_products: int = DEFAULT_MAX_PRODUCTS) -> dict:
+    if type(evaluations) is not int or evaluations < 1:
         raise ValueError("evaluations musi być dodatnią liczbą całkowitą")
+    budget = budget_amount(budget, max_products)
     start = time.perf_counter()
-    if seed is not None:
-        random.seed(seed)
-    best, best_fitness = None, float("-inf")
+    rng = random.Random(seed)
+    best, best_fitness = [0] * len(products), 0.0
     for _ in range(evaluations):
-        individual = [random.randint(0, 1) for _ in products]
-        repair(individual, products)
-        value = evaluate(individual, products)[0]
+        individual = [rng.randint(0, 1) for _ in products]
+        repair(individual, products, budget, max_products)
+        value = evaluate(individual, products, budget, max_products)[0]
         if value > best_fitness:
             best, best_fitness = individual, value
     return {"best_individual": best, "best_fitness": best_fitness,

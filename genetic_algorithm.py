@@ -3,9 +3,21 @@ import csv
 import random
 import time
 import math
+from decimal import Decimal
 from pathlib import Path
+from threading import Lock
 from deap import base, creator, tools
-from fitness import Product, evaluate, repair, solution_summary
+from fitness import (
+    DEFAULT_BUDGET, DEFAULT_MAX_PRODUCTS, Product, budget_amount, evaluate, repair, solution_summary,
+)
+
+
+if not hasattr(creator, "FitnessMaxPromotion"):
+    creator.create("FitnessMaxPromotion", base.Fitness, weights=(1.0,))
+if not hasattr(creator, "PromotionIndividual"):
+    creator.create("PromotionIndividual", list, fitness=creator.FitnessMaxPromotion)
+
+_random_lock = Lock()
 
 
 def load_products(path: str | Path) -> list[Product]:
@@ -41,37 +53,58 @@ def load_products(path: str | Path) -> list[Product]:
 def run_genetic(products: list[Product], population_size: int = 100,
                 generations: int = 100, cx_prob: float = 0.8,
                 mutation_prob: float = 0.2, bit_mutation_prob: float = 0.05,
-                tournament_size: int = 3, seed: int | None = 42) -> dict:
+                tournament_size: int = 3, seed: int | None = 42, *,
+                budget: float | Decimal = DEFAULT_BUDGET, max_products: int = DEFAULT_MAX_PRODUCTS) -> dict:
+    budget = budget_amount(budget, max_products)
     for name, value, minimum in (("population_size", population_size, 1),
                                   ("generations", generations, 0),
                                   ("tournament_size", tournament_size, 1)):
-        if not isinstance(value, int) or value < minimum:
+        if type(value) is not int or value < minimum:
             raise ValueError(f"{name} musi być liczbą całkowitą >= {minimum}")
     for value in (cx_prob, mutation_prob, bit_mutation_prob):
         if not math.isfinite(value) or not 0 <= value <= 1:
             raise ValueError("Prawdopodobieństwa muszą należeć do [0, 1]")
     start = time.perf_counter()
-    if seed is not None:
-        random.seed(seed)
-    if not hasattr(creator, "FitnessMaxPromotion"):
-        creator.create("FitnessMaxPromotion", base.Fitness, weights=(1.0,))
-    if not hasattr(creator, "PromotionIndividual"):
-        creator.create("PromotionIndividual", list, fitness=creator.FitnessMaxPromotion)
     toolbox = base.Toolbox()
     toolbox.register("bit", random.randint, 0, 1)
     toolbox.register("individual", tools.initRepeat, creator.PromotionIndividual,
                      toolbox.bit, n=len(products))
     toolbox.register("population", tools.initRepeat, list, toolbox.individual)
-    toolbox.register("evaluate", evaluate, products=products)
+    toolbox.register("evaluate", evaluate, products=products, budget=budget, max_products=max_products)
+    toolbox.register("repair", repair, products=products, budget=budget, max_products=max_products)
     toolbox.register("select", tools.selTournament, tournsize=tournament_size)
     toolbox.register("mate", tools.cxTwoPoint)
     toolbox.register("mutate", tools.mutFlipBit, indpb=bit_mutation_prob)
+
+    # Operatory DEAP korzystają z modułu random. Po przebiegu przywracamy stan wywołującego.
+    with _random_lock:
+        state = random.getstate()
+        try:
+            random.seed(seed)
+            best, logbook, evaluations = _evolve(toolbox, population_size, generations, cx_prob, mutation_prob)
+        finally:
+            random.setstate(state)
+
+    return {"best_individual": list(best), "best_fitness": best.fitness.values[0],
+            "evaluations": evaluations,
+            "summary": solution_summary(best, products), "logbook": logbook,
+            "elapsed": time.perf_counter() - start, "parameters": {
+                "population_size": population_size, "generations": generations,
+                "cx_prob": cx_prob, "mutation_prob": mutation_prob,
+                "bit_mutation_prob": bit_mutation_prob,
+                "tournament_size": tournament_size}}
+
+
+def _evolve(toolbox, population_size, generations, cx_prob, mutation_prob):
     population = toolbox.population(n=population_size)
     for ind in population:
-        repair(ind, products)
+        toolbox.repair(ind)
         ind.fitness.values = toolbox.evaluate(ind)
     evaluations = population_size
     hof = tools.HallOfFame(1)
+    empty = creator.PromotionIndividual([0] * len(population[0]))
+    empty.fitness.values = (0.0,)
+    hof.update([empty])
     stats = tools.Statistics(lambda ind: ind.fitness.values[0])
     stats.register("avg", lambda values: sum(values) / len(values))
     stats.register("min", min)
@@ -95,20 +128,11 @@ def run_genetic(products: list[Product], population_size: int = 100,
             if random.random() < mutation_prob:
                 toolbox.mutate(ind)
                 del ind.fitness.values
-            repair(ind, products)
+            toolbox.repair(ind)
         invalid = [ind for ind in offspring if not ind.fitness.valid]
         for ind in invalid:
             ind.fitness.values = toolbox.evaluate(ind)
         generation_evaluations = len(invalid)
         evaluations += generation_evaluations
         population[:] = offspring
-    elapsed = time.perf_counter() - start
-    best = list(hof[0])
-    return {"best_individual": best, "best_fitness": hof[0].fitness.values[0],
-            "evaluations": evaluations,
-            "summary": solution_summary(best, products), "logbook": logbook,
-            "elapsed": elapsed, "parameters": {
-                "population_size": population_size, "generations": generations,
-                "cx_prob": cx_prob, "mutation_prob": mutation_prob,
-                "bit_mutation_prob": bit_mutation_prob,
-                "tournament_size": tournament_size}}
+    return hof[0], logbook, evaluations

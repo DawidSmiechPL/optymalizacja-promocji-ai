@@ -64,3 +64,22 @@ def plot_experiment(rows, value_key, parameter, path):
     plt.tight_layout()
     plt.savefig(path, dpi=160)
     plt.close()
+
+
+def plot_budget_gaps(summaries, path):
+    evaluations = [row["evaluations_mean"] for row in summaries]
+    plt.figure(figsize=(7, 4))
+    for metric, label, color in (("genetic_gap", "Algorytm genetyczny", GENETIC_COLOR),
+                                 ("random_gap", "Losowanie z naprawą", RANDOM_COLOR)):
+        plt.errorbar(evaluations, [row[metric + "_mean"] for row in summaries],
+                     yerr=[row[metric + "_std"] for row in summaries],
+                     marker="o", capsize=4, label=label, color=color)
+    plt.axhline(0, color="#727981", linestyle=":")
+    plt.xticks(evaluations, [str(round(value)) for value in evaluations])
+    plt.xlabel("Średnia liczba ocen na metodę")
+    plt.ylabel("Luka do optimum [zł]")
+    plt.legend()
+    plt.grid(alpha=0.25)
+    plt.tight_layout()
+    plt.savefig(path, dpi=160)
+    plt.close()

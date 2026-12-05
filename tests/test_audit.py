@@ -1,8 +1,11 @@
-"""Testy regresyjne audytu: ograniczenia, operatory, budżet i wykresy."""
+"""Testy doboru produktów, operatorów DEAP i odczytu danych."""
+import random
+from pathlib import Path
 from unittest.mock import patch
 import pytest
 from deap import tools
 import genetic_algorithm as ga
+from exact_solution import solve_exact
 from fitness import Product, evaluate, repair
 from random_baseline import run_random
 from visualization import plot_experiment
@@ -10,7 +13,7 @@ import visualization
 
 
 def catalog():
-    return ga.load_products(ga.Path(__file__).parents[1] / "data/products.csv")
+    return ga.load_products(Path(__file__).parents[1] / "data/products.csv")
 
 
 CSV_HEADER = "id,name,unit_margin,forecast_sales,promotion_cost,stock\n"
@@ -51,7 +54,7 @@ def test_penalties_and_boundary():
     assert evaluate([1], [ps[0]], budget=400, max_products=1) == (600,)
 
 
-@pytest.mark.parametrize("bits", [[1], [0]*29+[2]])
+@pytest.mark.parametrize("bits", [[1], [0]*29+[2], [0]*29+[True]])
 def test_invalid_chromosome(bits):
     with pytest.raises(ValueError):
         evaluate(bits, catalog())
@@ -59,7 +62,8 @@ def test_invalid_chromosome(bits):
 
 @pytest.mark.parametrize("kwargs", [{"promotion_cost": -1}, {"promotion_cost": float("nan")},
                                       {"stock": -1}, {"forecast_sales": 1.5},
-                                      {"unit_margin": float("inf")}])
+                                      {"unit_margin": float("inf")}, {"unit_margin": True},
+                                      {"promotion_cost": False}, {"stock": True}, {"forecast_sales": False}])
 def test_invalid_product(kwargs):
     values = dict(id="A", name="A", unit_margin=1, forecast_sales=1, promotion_cost=1, stock=1)
     values.update(kwargs)
@@ -137,4 +141,26 @@ def test_dataset_optimum_certificate():
     top = sorted(ps, key=lambda p: p.benefit, reverse=True)[:8]
     assert sum(p.promotion_cost for p in top) == 1650
     assert sum(p.benefit for p in top) == 11074
-    assert ga.run_genetic(ps)["best_fitness"] == 11074
+    assert solve_exact(ps)["best_fitness"] == 11074
+
+
+def test_both_methods_use_custom_limits_and_leave_random_state():
+    ps = catalog()
+    state = random.getstate()
+    a = ga.run_genetic(ps, population_size=15, generations=8, budget=300, max_products=2)
+    b = run_random(ps, evaluations=a["evaluations"], budget=300, max_products=2)
+    assert random.getstate() == state
+    for result in (a, b):
+        assert 0 < result["summary"]["cost"] <= 300
+        assert 0 < result["summary"]["count"] <= 2
+        assert result["best_fitness"] == evaluate(result["best_individual"], ps, 300, 2)[0]
+    assert a["evaluations"] == b["evaluations"]
+
+
+def test_empty_selection_beats_all_unprofitable_products():
+    products = [Product(str(i), "Bez zapasu", 10, 10, 20, 0) for i in range(30)]
+    for result in (ga.run_genetic(products, population_size=5, generations=0),
+                   run_random(products, evaluations=5)):
+        assert result["best_individual"] == [0] * len(products)
+        assert result["best_fitness"] == 0
+        assert result["evaluations"] == 5
